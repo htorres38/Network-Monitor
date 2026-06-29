@@ -1,5 +1,5 @@
 import re
-import sqlite3
+import psycopg2
 import pandas as pd
 
 import config
@@ -71,15 +71,31 @@ def apply_public_masks(df):
     return df
 
 
-def load_data():
-    conn = sqlite3.connect(config.DB_PATH)
+def _get_neon_url():
     try:
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS pings (
-                   ts TEXT, mac TEXT, ip TEXT, label TEXT,
-                   is_up INTEGER, latency_ms REAL, hostname TEXT, vendor TEXT)"""
-        )
-        df = pd.read_sql_query("SELECT * FROM pings ORDER BY ts", conn)
+        import streamlit as st
+        return st.secrets["NEON_URL"]
+    except Exception:
+        return config.NEON_URL
+
+
+def _connect():
+    return psycopg2.connect(_get_neon_url())
+
+
+_PINGS_COLS = ["ts", "mac", "ip", "label", "is_up", "latency_ms", "hostname", "vendor"]
+
+
+def load_data():
+    conn = _connect()
+    try:
+        cur = conn.cursor()
+        cur.execute("""CREATE TABLE IF NOT EXISTS pings (
+            ts TEXT, mac TEXT, ip TEXT, label TEXT,
+            is_up INTEGER, latency_ms REAL, hostname TEXT, vendor TEXT)""")
+        conn.commit()
+        cur.execute("SELECT ts, mac, ip, label, is_up, latency_ms, hostname, vendor FROM pings ORDER BY ts")
+        df = pd.DataFrame(cur.fetchall(), columns=_PINGS_COLS)
     finally:
         conn.close()
     if not df.empty:
@@ -90,16 +106,18 @@ def load_data():
 def load_data_recent(hours=24):
     from datetime import datetime, timedelta
     cutoff = (datetime.now() - timedelta(hours=hours)).isoformat(timespec="seconds")
-    conn = sqlite3.connect(config.DB_PATH)
+    conn = _connect()
     try:
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS pings (
-                   ts TEXT, mac TEXT, ip TEXT, label TEXT,
-                   is_up INTEGER, latency_ms REAL, hostname TEXT, vendor TEXT)"""
+        cur = conn.cursor()
+        cur.execute("""CREATE TABLE IF NOT EXISTS pings (
+            ts TEXT, mac TEXT, ip TEXT, label TEXT,
+            is_up INTEGER, latency_ms REAL, hostname TEXT, vendor TEXT)""")
+        conn.commit()
+        cur.execute(
+            "SELECT ts, mac, ip, label, is_up, latency_ms, hostname, vendor FROM pings WHERE ts >= %s ORDER BY ts",
+            (cutoff,),
         )
-        df = pd.read_sql_query(
-            "SELECT * FROM pings WHERE ts >= ? ORDER BY ts", conn, params=(cutoff,)
-        )
+        df = pd.DataFrame(cur.fetchall(), columns=_PINGS_COLS)
     finally:
         conn.close()
     if not df.empty:
@@ -108,32 +126,37 @@ def load_data_recent(hours=24):
 
 
 def load_devices():
-    conn = sqlite3.connect(config.DB_PATH)
+    conn = _connect()
     try:
-        df = pd.read_sql_query("SELECT * FROM devices ORDER BY first_seen DESC", conn)
-    except Exception:
-        df = pd.DataFrame(columns=["mac", "first_seen", "vendor", "hostname"])
-    conn.close()
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT mac, first_seen, vendor, hostname FROM devices ORDER BY first_seen DESC")
+            df = pd.DataFrame(cur.fetchall(), columns=["mac", "first_seen", "vendor", "hostname"])
+        except Exception:
+            df = pd.DataFrame(columns=["mac", "first_seen", "vendor", "hostname"])
+    finally:
+        conn.close()
     if not df.empty and "first_seen" in df.columns:
         df["first_seen"] = pd.to_datetime(df["first_seen"])
     return df
 
 
 def load_recent_ports():
-    conn = sqlite3.connect(config.DB_PATH)
+    conn = _connect()
     try:
-        latest_ts = pd.read_sql_query(
-            "SELECT MAX(ts) AS ts FROM ports", conn
-        ).iloc[0]["ts"]
-        if latest_ts is None:
-            return pd.DataFrame(), None
-        df = pd.read_sql_query(
-            "SELECT * FROM ports WHERE ts=?", conn, params=(latest_ts,)
-        )
-    except Exception:
-        df = pd.DataFrame()
-        latest_ts = None
-    conn.close()
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT MAX(ts) AS ts FROM ports")
+            latest_ts = cur.fetchone()[0]
+            if latest_ts is None:
+                return pd.DataFrame(), None
+            cur.execute("SELECT ts, mac, port, service FROM ports WHERE ts=%s", (latest_ts,))
+            df = pd.DataFrame(cur.fetchall(), columns=["ts", "mac", "port", "service"])
+        except Exception:
+            df = pd.DataFrame()
+            latest_ts = None
+    finally:
+        conn.close()
     return df, latest_ts
 
 

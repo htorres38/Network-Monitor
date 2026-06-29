@@ -1,4 +1,4 @@
 network_monitor.db
+.env
 __pycache__/
 *.pyc
-.env

@@ -11,7 +11,7 @@ A home network monitoring system that continuously discovers devices, tracks ava
 - Resolves reverse-DNS hostnames for live hosts
 - Looks up device vendors from MAC OUI prefixes via nmap
 - Runs port scans on live hosts every 10 minutes and flags risky open ports
-- Logs everything to a local SQLite database
+- Logs everything to a Neon (PostgreSQL) cloud database
 - Displays a live Streamlit dashboard with:
   - Online / Offline / Network Health / Avg Latency / New Devices cards
   - Down and high-latency alerts
@@ -83,7 +83,7 @@ Set `PUBLIC_MODE = True` in `config.py` (default). This masks:
 - Hostnames — hidden
 - Device labels — replaced with generic types (Apple device, Router, etc.)
 
-Expose the dashboard over a tunnel: The database should stay on your machine and is never part of the repo.
+The dashboard is deployed publicly via Streamlit Community Cloud. The Neon connection string is stored as a Streamlit secret and is never part of the repo.
 
 ---
 
@@ -91,8 +91,9 @@ Expose the dashboard over a tunnel: The database should stay on your machine and
 
 | File | Purpose |
 |------|---------|
-| `monitor.py` | Collector — discovers devices, pings, scans ports, writes to DB |
+| `monitor.py` | Collector — discovers devices, pings, scans ports, writes to Neon |
 | `dashboard.py` | Streamlit dashboard |
 | `data_utils.py` | DB queries, masking, per-device summary |
 | `config.py` | All settings |
 | `requirements.txt` | Python dependencies |
+| `.env` | Local environment variables (gitignored — contains Neon connection string) |

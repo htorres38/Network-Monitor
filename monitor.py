@@ -17,7 +17,7 @@ Run:   python monitor.py     Stop:  Ctrl + C
 import os
 import shutil
 import socket
-import sqlite3
+import psycopg2
 import subprocess
 import platform
 import re
@@ -51,7 +51,6 @@ HOME_PORTS = "22,23,53,80,443,445,554,3389,5000,7547,8080,8443,9100"
 # ---------------------------------------------------------------------------
 
 def load_oui_table():
-    """Parse nmap's MAC prefix file -> {6-hex-prefix: vendor}. Returns {} if unavailable."""
     if not _OUI_PATH:
         return {}
     oui = {}
@@ -69,7 +68,6 @@ def load_oui_table():
 
 
 def lookup_vendor(mac, oui_table):
-    """Return vendor name for a MAC, or None."""
     if not mac or not oui_table:
         return None
     digits = "".join(p.zfill(2) for p in mac.split(":")).upper()
@@ -89,7 +87,6 @@ def _gethostbyaddr(ip):
 
 
 def lookup_hostnames(ips):
-    """Reverse-DNS all IPs in parallel. Returns {ip: hostname_or_None}."""
     if not ips:
         return {}
     with ThreadPoolExecutor(max_workers=min(32, len(ips))) as pool:
@@ -108,7 +105,6 @@ def lookup_hostnames(ips):
 # ---------------------------------------------------------------------------
 
 def scan_ports(ip):
-    """Return [(port, service)] for open ports on ip. Returns [] if nmap unavailable."""
     if not _NMAP_BIN:
         return []
     try:
@@ -128,7 +124,6 @@ def scan_ports(ip):
 
 
 def scan_all_ports(live_ips):
-    """Scan common ports on all live IPs in parallel. Returns {ip: [(port, service)]}."""
     if not live_ips or not _NMAP_BIN:
         return {}
     with ThreadPoolExecutor(max_workers=min(8, len(live_ips))) as pool:
@@ -147,9 +142,9 @@ def scan_all_ports(live_ips):
 # ---------------------------------------------------------------------------
 
 def init_db():
-    conn = sqlite3.connect(config.DB_PATH)
-    conn.execute(
-        """
+    conn = psycopg2.connect(config.NEON_URL)
+    cur = conn.cursor()
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS pings (
             ts          TEXT,
             mac         TEXT,
@@ -160,36 +155,25 @@ def init_db():
             hostname    TEXT,
             vendor      TEXT
         )
-        """
-    )
-    # Migrate existing pings table if it was created before hostname/vendor were added
-    for col in ("hostname TEXT", "vendor TEXT"):
-        try:
-            conn.execute(f"ALTER TABLE pings ADD COLUMN {col}")
-        except Exception:
-            pass
-
-    conn.execute(
-        """
+    """)
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS devices (
             mac         TEXT PRIMARY KEY,
             first_seen  TEXT,
             vendor      TEXT,
             hostname    TEXT
         )
-        """
-    )
-    conn.execute(
-        """
+    """)
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS ports (
             ts      TEXT,
             mac     TEXT,
             port    INTEGER,
             service TEXT
         )
-        """
-    )
+    """)
     conn.commit()
+    cur.close()
     conn.close()
 
 
@@ -198,7 +182,6 @@ def init_db():
 # ---------------------------------------------------------------------------
 
 def ping(host, timeout_s):
-    """Ping a host once. Returns (is_up, latency_ms). Cross-platform."""
     system = platform.system().lower()
     if system == "darwin":
         cmd = ["ping", "-c", "1", "-t", str(timeout_s), host]
@@ -217,10 +200,6 @@ def ping(host, timeout_s):
 
 
 def read_arp_table():
-    """
-    Read the system ARP cache -> {ip: mac}. Uses -n to skip DNS (avoids timeout on macOS).
-    Skips broadcast/multicast/incomplete entries.
-    """
     table = {}
     out = None
     for cmd in (["arp", "-an"], ["/usr/sbin/arp", "-an"]):
@@ -233,7 +212,6 @@ def read_arp_table():
     if not out or not out.stdout:
         return table
     for line in out.stdout.splitlines():
-        # macOS prints octets without leading zeros, e.g. "d4:1:c3:e0:3c:60".
         m = re.search(r"\(([\d.]+)\) at ([0-9a-fA-F]{1,2}(?::[0-9a-fA-F]{1,2}){5})", line)
         if m:
             ip, mac = m.group(1), m.group(2).lower()
@@ -244,10 +222,6 @@ def read_arp_table():
 
 
 def discover(oui_table):
-    """
-    Find every live host on the subnet. Returns:
-        {device_key: {"ip", "mac", "latency", "hostname", "vendor"}}
-    """
     ips = [f"{config.SUBNET_PREFIX}.{i}" for i in range(1, 255)]
 
     def check(ip):
@@ -260,7 +234,6 @@ def discover(oui_table):
             if up:
                 live[ip] = lat
 
-    # Let ARP entries finalize; retry once if some live hosts are still missing.
     time.sleep(1.5)
     arp = read_arp_table()
     if any(ip not in arp for ip in live):
@@ -290,24 +263,24 @@ def discover(oui_table):
 def record_cycle(conn, oui_table, do_port_scan=False):
     ts = datetime.now().isoformat(timespec="seconds")
     found = discover(oui_table)
+    cur = conn.cursor()
 
-    # Track devices: log first_seen, print alert for anything new
     for info in found.values():
         mac = info["mac"]
         if not mac:
             continue
-        exists = conn.execute("SELECT 1 FROM devices WHERE mac=?", (mac,)).fetchone()
+        cur.execute("SELECT 1 FROM devices WHERE mac=%s", (mac,))
+        exists = cur.fetchone()
         if exists is None:
-            conn.execute(
-                "INSERT INTO devices (mac, first_seen, vendor, hostname) VALUES (?,?,?,?)",
+            cur.execute(
+                "INSERT INTO devices (mac, first_seen, vendor, hostname) VALUES (%s,%s,%s,%s)",
                 (mac, ts, info["vendor"], info["hostname"]),
             )
             label_parts = [p for p in [info.get("hostname"), info.get("vendor")] if p]
             print(f"  [NEW DEVICE] {mac}  {info['ip']}  {' / '.join(label_parts) or 'unknown'}")
         elif info.get("hostname"):
-            conn.execute("UPDATE devices SET hostname=? WHERE mac=?", (info["hostname"], mac))
+            cur.execute("UPDATE devices SET hostname=%s WHERE mac=%s", (info["hostname"], mac))
 
-    # Optional port scan
     if do_port_scan and _NMAP_BIN:
         print("  [port scan] scanning live hosts...")
         port_results = scan_all_ports([i["ip"] for i in found.values() if i["ip"]])
@@ -315,43 +288,42 @@ def record_cycle(conn, oui_table, do_port_scan=False):
             ip = info["ip"]
             mac = info["mac"] or ip
             for port, service in port_results.get(ip, []):
-                conn.execute(
-                    "INSERT INTO ports (ts, mac, port, service) VALUES (?,?,?,?)",
+                cur.execute(
+                    "INSERT INTO ports (ts, mac, port, service) VALUES (%s,%s,%s,%s)",
                     (ts, mac, port, service),
                 )
         total_open = sum(len(v) for v in port_results.values())
         print(f"  [port scan] done — {total_open} open port(s) across {len(port_results)} host(s)")
 
-    # Log known devices (including DOWN rows when not seen this cycle)
     seen_macs = {info["mac"] for info in found.values() if info["mac"]}
     for mac, label in config.KNOWN_DEVICES.items():
         mac = mac.lower()
         if mac in seen_macs:
             info = next(i for i in found.values() if i["mac"] == mac)
-            conn.execute(
-                "INSERT INTO pings VALUES (?,?,?,?,?,?,?,?)",
+            cur.execute(
+                "INSERT INTO pings VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                 (ts, mac, info["ip"], label, 1, info["latency"],
                  info.get("hostname"), info.get("vendor")),
             )
         else:
-            conn.execute(
-                "INSERT INTO pings VALUES (?,?,?,?,?,?,?,?)",
+            cur.execute(
+                "INSERT INTO pings VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                 (ts, mac, None, label, 0, None, None, None),
             )
 
-    # Log everything else alive but not in KNOWN_DEVICES
     known = {m.lower() for m in config.KNOWN_DEVICES}
     for key, info in found.items():
         if info["mac"] and info["mac"] in known:
             continue
         label = f"Unknown ({key})"
-        conn.execute(
-            "INSERT INTO pings VALUES (?,?,?,?,?,?,?,?)",
+        cur.execute(
+            "INSERT INTO pings VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
             (ts, key, info["ip"], label, 1, info["latency"],
              info.get("hostname"), info.get("vendor")),
         )
 
     conn.commit()
+    cur.close()
 
     macs_resolved = sum(1 for info in found.values() if info["mac"])
     print(f"  discovered {len(found)} live hosts ({macs_resolved} with MAC)")
@@ -370,12 +342,12 @@ def main():
     init_db()
     oui_table = load_oui_table()
     print(f"Discovery monitor on {config.SUBNET_PREFIX}.0/24, every {config.INTERVAL_SECONDS}s.")
-    print(f"Logging to {config.DB_PATH}.")
+    print(f"Logging to Neon.")
     print(f"Vendor lookup: {'yes (' + str(len(oui_table)) + ' OUIs)' if oui_table else 'no'}  "
           f"nmap port scan: {'yes, every ' + str(config.PORT_SCAN_INTERVAL_SECONDS) + 's' if _NMAP_BIN else 'no'}.")
     print("Ctrl+C to stop.\n")
 
-    conn = sqlite3.connect(config.DB_PATH)
+    conn = psycopg2.connect(config.NEON_URL)
     last_port_scan = 0
     try:
         while True:
@@ -387,7 +359,7 @@ def main():
             print()
             time.sleep(config.INTERVAL_SECONDS)
     except KeyboardInterrupt:
-        print("\nStopped. Data saved in", config.DB_PATH)
+        print("\nStopped.")
     finally:
         conn.close()
 
