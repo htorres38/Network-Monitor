@@ -180,7 +180,7 @@ div[data-testid="stButton"] > button:hover {
 </style>""", unsafe_allow_html=True)
 
 df_all = data_utils.load_data()
-df_24h = data_utils.load_data_recent(hours=24)
+df_24h = df_all
 
 if df_all.empty:
     st.markdown("""
@@ -403,7 +403,7 @@ with d1:
     st.plotly_chart(fig_st, use_container_width=True, config={"displayModeBar": False})
 
 with d2:
-    st.markdown('<div class="sec">AVAILABILITY · LAST 24H</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sec">AVAILABILITY · ALL TIME</div>', unsafe_allow_html=True)
 
     if not df_24h.empty:
         df_heat = df_24h.copy()
@@ -508,7 +508,7 @@ st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
 col_l, col_r = st.columns([6, 4])
 
 with col_l:
-    st.markdown('<div class="sec">LATENCY OVER TIME &nbsp;·&nbsp; LAST 24H</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sec">LATENCY OVER TIME &nbsp;·&nbsp; ALL TIME</div>', unsafe_allow_html=True)
 
     if not df_24h.empty:
         pivot = data_utils.latency_over_time(df_24h)
