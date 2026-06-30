@@ -2,6 +2,8 @@
 
 A home network monitoring system that continuously discovers devices, tracks availability and latency, and surfaces alerts on a live dashboard.
 
+**[View Dashboard →](https://network-monitor-dashboard.streamlit.app)**
+
 ---
 
 ## What it does
