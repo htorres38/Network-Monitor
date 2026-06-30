@@ -266,7 +266,7 @@ with h_l:
     """, unsafe_allow_html=True)
 with h_m:
     st.markdown("<div style='padding-top:16px'></div>", unsafe_allow_html=True)
-    auto_refresh = st.checkbox("AUTO-REFRESH", value=True, key="ar")
+    auto_refresh = st.checkbox("AUTO-REFRESH", value=False, key="ar")
 with h_r:
     st.markdown("<div style='padding-top:12px'></div>", unsafe_allow_html=True)
     if st.button("⟳  REFRESH"):
@@ -512,6 +512,8 @@ with col_l:
 
     if not df_24h.empty:
         pivot = data_utils.latency_over_time(df_24h)
+        max_ts = pivot.index.max()
+        min_ts = pivot.index.min()
 
         PALETTE = [
             "#00ff88", "#38bdf8", "#f472b6", "#fbbf24",
@@ -549,21 +551,10 @@ with col_l:
                 tickcolor="#2e3f5e",
                 linecolor="#0f1929",
                 type="date",
-                rangeselector=dict(
-                    buttons=[
-                        dict(count=1,    label="1H",  step="hour", stepmode="backward"),
-                        dict(count=6,    label="6H",  step="hour", stepmode="backward"),
-                        dict(count=24,   label="24H", step="hour", stepmode="backward"),
-                        dict(step="all", label="ALL"),
-                    ],
-                    bgcolor="#0b1222",
-                    activecolor="#00ff88",
-                    borderwidth=1,
-                    bordercolor="#131e32",
-                    font=dict(color="#5a6f8e", size=10, family="monospace"),
-                    x=0, xanchor="left",
-                    y=1.06, yanchor="bottom",
-                ),
+                range=[
+                    (max_ts - pd.Timedelta(hours=24)).isoformat(),
+                    max_ts.isoformat(),
+                ],
             ),
             yaxis=dict(
                 gridcolor="#0f1929",
@@ -577,6 +568,27 @@ with col_l:
             showlegend=False,
             margin=dict(l=40, r=10, t=30, b=10),
             height=350,
+            updatemenus=[dict(
+                type="buttons",
+                direction="right",
+                x=0, xanchor="left",
+                y=1.06, yanchor="bottom",
+                showactive=True,
+                bgcolor="#0b1222",
+                borderwidth=1,
+                bordercolor="#131e32",
+                font=dict(color="#5a6f8e", size=10, family="monospace"),
+                buttons=[
+                    dict(label="1H", method="relayout", args=[{"xaxis.range": [
+                        (max_ts - pd.Timedelta(hours=1)).isoformat(), max_ts.isoformat()]}]),
+                    dict(label="6H", method="relayout", args=[{"xaxis.range": [
+                        (max_ts - pd.Timedelta(hours=6)).isoformat(), max_ts.isoformat()]}]),
+                    dict(label="24H", method="relayout", args=[{"xaxis.range": [
+                        (max_ts - pd.Timedelta(hours=24)).isoformat(), max_ts.isoformat()]}]),
+                    dict(label="ALL", method="relayout", args=[{"xaxis.range": [
+                        min_ts.isoformat(), max_ts.isoformat()]}]),
+                ],
+            )],
             hovermode="x unified",
             hoverlabel=dict(
                 bgcolor="#0b1222",
